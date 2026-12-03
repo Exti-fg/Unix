@@ -129,7 +129,7 @@ static int tsulab_open(struct inode *inode, struct file *file)
 	return single_open(file, tsulab_show, NULL);
 }
 
-/* One write = one command, e.g. echo "add 4" | sudo tee /proc/tsulab */
+
 static ssize_t tsulab_write(struct file *file, const char __user *buf,
 			    size_t count, loff_t *pos)
 {
@@ -178,9 +178,7 @@ static const struct file_operations proc_file_ops = {
 };
 #endif
 
-/* Here /proc is either not published yet, or already removed.
- * No new producer can enter add_work(). Never wait holding works_lock.
- */
+
 static void stop_works(void)
 {
 	int i, done = 0, aborted = 0, cancelled = 0;
