@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Анализ расходов</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #18312b; background: #f3f6f3; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1080px; margin: auto; padding: 40px 20px; }
+    h1, h2 { line-height: 1.2; margin: 0 0 12px; }
+    h2 { font-size: 1.15rem; }
+    p { margin: 0 0 16px; color: #425951; }
+    .card { background: white; border: 1px solid #d5e1da; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    input { max-width: 100%; }
+    button { font: inherit; cursor: pointer; border: 1px solid #17624a; padding: 8px 13px; border-radius: 7px; background: #17624a; color: white; }
+    button.secondary { background: white; color: #17624a; }
+    button:disabled { opacity: .55; cursor: default; }
+    #status { margin: 12px 0 0; min-height: 1.5em; }
+    .error { color: #a32929; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .metrics div { border: 1px solid #d5e1da; border-radius: 10px; padding: 12px 16px; background: white; }
+    .metrics strong { display: block; font-size: 1.5rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 16px; }
+    .bar-row { margin: 10px 0; }
+    .bar-label { display: flex; justify-content: space-between; gap: 10px; overflow-wrap: anywhere; }
+    .bar-value { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+    .track { height: 8px; background: #e8efea; border-radius: 6px; overflow: hidden; }
+    .fill { display: block; height: 100%; background: #248663; }
+    .table-wrap { overflow: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e3ece6; overflow-wrap: anywhere; }
+    th { background: #edf4ef; }
+    td:first-child { min-width: 130px; }
+    code { font-size: .9em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Анализ расходов</h1>
+  <p>Загрузи CSV с колонками <code>category,amount</code> или отправь 12 готовых примеров.</p>
+  <form id="upload" class="card">
+    <div class="controls">
+      <input id="files" aria-label="Выбрать CSV" type="file" accept=".csv,text/csv" multiple>
+      <button type="submit">Анализировать CSV</button>
+      <button type="button" class="secondary" id="demo">Запустить пример</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+
+  <section id="report" aria-label="Результаты анализа" hidden>
+    <div class="metrics">
+      <div><strong id="total"></strong>Общая сумма</div>
+      <div><strong id="completed"></strong>Успешных файлов</div>
+      <div><strong id="worker-count"></strong>Работников участвовало</div>
+      <div><strong id="time"></strong>Время обработки</div>
+    </div>
+    <div class="grid">
+      <section class="card"><h2>Расходы по категориям</h2><div id="categories"></div></section>
+      <section class="card"><h2>Задания по работникам</h2><div id="workers"></div></section>
+    </div>
+    <section class="card">
+      <h2>Результаты по файлам</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Файл</th><th>Работник</th><th>Партиция</th><th>Сумма или ошибка</th></tr></thead>
+          <tbody id="results"></tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+</main>
+<script>
+  const get = (id) => document.getElementById(id);
+  const format = new Intl.NumberFormat('ru-RU');
+
+  function toCents(amount) {
+    return BigInt(amount.replace('.', ''));
+  }
+
+  function money(cents) {
+    return format.format(cents / 100n) + ',' + String(cents % 100n).padStart(2, '0');
+  }
+
+  function barChart(target, entries, labelValue) {
+    target.replaceChildren();
+    if (!entries.length) {
+      target.textContent = 'Нет данных для диаграммы.';
+      return;
+    }
+    const max = entries.reduce((largest, [, value]) => value > largest ? value : largest, entries[0][1]);
+    for (const [name, value] of entries) {
+      const row = document.createElement('div');
+      row.className = 'bar-row';
+      const label = document.createElement('div');
+      label.className = 'bar-label';
+      const nameText = document.createElement('span');
+      nameText.textContent = name;
+      const valueText = document.createElement('span');
+      valueText.className = 'bar-value';
+      valueText.textContent = labelValue(value);
+      label.append(nameText, valueText);
+      const track = document.createElement('div');
+      track.className = 'track';
+      track.setAttribute('aria-hidden', 'true');
+      const fill = document.createElement('span');
+      fill.className = 'fill';
+      fill.style.width = max > 0 ? (100 * Number(value) / Number(max)) + '%' : '0%';
+      track.append(fill);
+      row.append(label, track);
+      target.append(row);
+    }
+  }
+
+  function render(report) {
+    const categories = new Map();
+    let total = 0n;
+    let completed = 0;
+    const table = get('results');
+    table.replaceChildren();
+    for (const result of report.results) {
+      const ok = result.status === 'ok';
+      if (ok) {
+        total += toCents(result.total);
+        completed++;
+        for (const [category, amount] of Object.entries(result.categories)) {
+          categories.set(category, (categories.get(category) ?? 0n) + toCents(amount));
+        }
+      }
+      const row = table.insertRow();
+      for (const value of [result.name, result.worker ?? '—', result.partition ?? '—',
+                          ok ? money(toCents(result.total)) : result.error]) {
+        row.insertCell().textContent = value;
+      }
+    }
+    const workers = Object.entries(report.tasks_per_worker);
+    const sortedCategories = [...categories].sort((a, b) =>
+      a[1] === b[1] ? a[0].localeCompare(b[0], 'ru') : a[1] > b[1] ? -1 : 1);
+    barChart(get('categories'), sortedCategories, money);
+    barChart(get('workers'), workers, (count) => format.format(count));
+    get('total').textContent = completed ? money(total) : '—';
+    get('completed').textContent = completed + ' / ' + report.results.length;
+    get('worker-count').textContent = workers.length;
+    get('time').textContent = report.elapsed_seconds.toFixed(3).replace('.', ',') + ' с';
+    get('report').hidden = false;
+    if (completed < report.results.length) {
+      get('status').textContent = 'Часть файлов обработана с ошибками. Подробности в таблице.';
+      get('status').className = 'error';
+    } else {
+      get('status').textContent = 'Все файлы обработаны.';
+    }
+  }
+
+  async function request(url, options) {
+    const response = await fetch(url, {
+      ...options,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(25000),
+    });
+    if (!response.ok) throw new Error('Сервис вернул HTTP ' + response.status);
+    return response.json();
+  }
+
+  async function run(loadFiles) {
+    const input = get('files');
+    const buttons = document.querySelectorAll('#upload button');
+    input.disabled = true;
+    buttons.forEach((button) => { button.disabled = true; });
+    get('status').className = '';
+    get('status').textContent = 'Отправляем файлы…';
+    try {
+      const files = await loadFiles();
+      const batch = await request('/api/batches', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({files}),
+      });
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        const report = await request(batch.status_url);
+        if (report.complete) {
+          render(report);
+          return;
+        }
+        const done = report.results.filter((result) => result.status !== 'pending').length;
+        get('status').textContent = 'Обработано ' + done + ' из ' + files.length + '…';
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      throw new Error('Пакет не завершился за 60 секунд.');
+    } catch (error) {
+      get('status').className = 'error';
+      get('status').textContent = error.message;
+    } finally {
+      input.disabled = false;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+
+  function samples() {
+    return Array.from({length: 12}, (_, index) => ({
+      name: 'expenses-' + String(index + 1).padStart(2, '0') + '.csv',
+      csv_text: 'category,amount\nПродукты,' + (101 + index) +
+                '.25\nТранспорт,45.50\nПродукты,25.25\n',
+    }));
+  }
+
+  get('upload').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const selection = [...get('files').files];
+    run(async () => {
+      if (!selection.length || selection.length > 24) throw new Error('Выбери от 1 до 24 CSV.');
+      return Promise.all(selection.map(async (file) => {
+        const csv_text = await file.text();
+        if (!csv_text.trim() || csv_text.length > 50000) {
+          throw new Error(file.name + ': файл пустой или содержит больше 50 000 символов.');
+        }
+        return {name: file.name, csv_text};
+      }));
+    });
+  });
+  get('demo').addEventListener('click', () => run(samples));
+</script>
+</body>
+</html>

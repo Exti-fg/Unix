@@ -1,0 +1,85 @@
+name: unix-lab4-expenses
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ['CMD', '/opt/kafka/bin/kafka-topics.sh', '--bootstrap-server', 'localhost:9092', '--list']
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 15s
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    entrypoint: ['/opt/kafka/bin/kafka-topics.sh']
+    command: ['--bootstrap-server', 'kafka:9092', '--create', '--if-not-exists', '--topic', 'expenses.jobs', '--partitions', '6', '--replication-factor', '1']
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  api:
+    build: .
+    image: unix-lab4-expenses-python:1.0
+    command: ['uvicorn', 'api:app', '--host', '0.0.0.0', '--port', '8000']
+    environment:
+      KAFKA_SERVERS: kafka:9092
+      EXPENSES_DB: /data/expenses.sqlite3
+    volumes:
+      - expenses_data:/data
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD', 'python', '-c', "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  worker:
+    image: unix-lab4-expenses-python:1.0
+    build: .
+    command: ['python', 'worker.py']
+    environment:
+      KAFKA_SERVERS: kafka:9092
+      EXPENSES_DB: /data/expenses.sqlite3
+      DEMO_DELAY_SECONDS: "${DEMO_DELAY_SECONDS:-0}"
+    volumes:
+      - expenses_data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  nginx:
+    image: nginx:1.28-alpine
+    ports:
+      - '127.0.0.1:8084:80'
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  kafka_data:
+  expenses_data:
